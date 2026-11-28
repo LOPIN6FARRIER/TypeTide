@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { diffFingerprints, fingerprint } from '../src/core/diff';
+import { generateTypes } from '../src/core/generate';
+import { loadSpec, parseSpec, type OpenApiDoc } from '../src/core/spec';
+
+const fixture = (name: string): OpenApiDoc => parseSpec(readFileSync(join(__dirname, '..', 'test', 'fixtures', name), 'utf8'));
+const single = async (doc: OpenApiDoc) =>
+	(await generateTypes(doc, { source: 'test', split: false, includePaths: false, importExtension: '' }))[0].content;
+
+test('envelope APIs get ApiResponse<T> and CRUD names', async () => {
+	const out = await single(fixture('files-api.json'));
+	assert.match(out, /export interface ApiResponse<T = never> \{\n  success: true;\n  message: string;\n  data\?: T;\n\}/);
+	assert.match(out, /export type ListFoldersResponse = ApiResponse<ListFoldersData>;/);
+	assert.match(out, /export interface CreateFolderBody \{/);
+	assert.match(out, /export interface GetFolderParams \{\n  id: string;\n\}/);
+	assert.doesNotMatch(out, /paths\["/);
+});
+
+test('the envelope is found by structure, whatever its names', async () => {
+	const doc = fixture('files-api.json');
+	for (const op of Object.values(doc.paths ?? {}).flatMap((p) => Object.values(p ?? {}))) {
+		const media = (op as any)?.responses?.['200']?.content?.['application/json'] ?? (op as any)?.responses?.['201']?.content?.['application/json'];
+		const props = media?.schema?.properties;
+		if (props) {
+			media.schema.properties = { ok: { type: 'boolean' }, ...(props.data ? { result: props.data } : {}) };
+			media.schema.required = ['ok'];
+		}
+	}
+	const out = await single(doc);
+	assert.match(out, /export interface ApiResponse<T = never> \{\n  ok: boolean;\n  result\?: T;\n\}/);
+});
+
+test('specs without an envelope keep their own types (FastAPI)', async () => {
+	const out = await single(fixture('fastapi.yaml'));
+	assert.doesNotMatch(out, /ApiResponse/);
+	assert.match(out, /export interface Item \{/);
+	assert.match(out, /export type CreateItemResponse = Item;/);
+	assert.match(out, /export interface GetItemParams \{\n  item_id: number;\n\}/);
+});
+
+test('split layout: one file per domain, common.ts and index.ts', async () => {
+	const files = await generateTypes(fixture('files-api.json'), { source: 'test', split: true, includePaths: false, importExtension: '' });
+	const names = files.map((f) => f.path).sort();
+	assert.ok(names.includes('index.ts') && names.includes('folders.ts'), names.join(', '));
+	const index = files.find((f) => f.path === 'index.ts')!.content;
+	assert.match(index, /export type \* from '\.\/folders';/);
+});
+
+test('output does not depend on the clock', async () => {
+	const doc = fixture('fastapi.yaml');
+	assert.equal(await single(doc), await single(doc));
+});
+
+test('diff reports added, removed and modified endpoints', () => {
+	const before = fixture('files-api.json');
+	const after = structuredClone(before);
+	delete after.paths!['/api/health'];
+	(after.paths!['/api/folders/{id}'] as any).get.summary = 'changed';
+	after.paths!['/api/new'] = { get: { responses: {} } };
+	const d = diffFingerprints(fingerprint(before), fingerprint(after));
+	assert.deepEqual(d.added, ['GET /api/new']);
+	assert.deepEqual(d.removed, ['GET /api/health']);
+	assert.deepEqual(d.modified, ['GET /api/folders/{id}']);
+});
+
+test('Swagger 2.0 is converted to OpenAPI 3 on the fly', async () => {
+	const { doc } = await loadSpec('swagger2.json', { baseDir: join(__dirname, '..', 'test', 'fixtures'), timeoutMs: 1000 });
+	assert.match(doc.openapi ?? '', /^3\./);
+	const out = await single(doc);
+	assert.match(out, /export interface NewNote \{\n  title: string;\n  tags\?: string\[\];\n\}/);
+	assert.match(out, /export type CreateNoteBody = NewNote;/);
+	assert.match(out, /export type ListNotesResponse = Note\[\];/);
+	assert.match(out, /export interface GetNoteParams \{\n  id: number;\n\}/);
+});

@@ -1,0 +1,22 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Notes API", "version": "2.1.0" },
+  "basePath": "/v1",
+  "paths": {
+    "/notes": {
+      "get": { "operationId": "listNotes", "produces": ["application/json"], "parameters": [{ "name": "tag", "in": "query", "type": "string" }],
+        "responses": { "200": { "description": "ok", "schema": { "type": "array", "items": { "$ref": "#/definitions/Note" } } } } },
+      "post": { "operationId": "createNote", "consumes": ["application/json"], "produces": ["application/json"],
+        "parameters": [{ "name": "body", "in": "body", "required": true, "schema": { "$ref": "#/definitions/NewNote" } }],
+        "responses": { "201": { "description": "created", "schema": { "$ref": "#/definitions/Note" } } } }
+    },
+    "/notes/{id}": {
+      "get": { "operationId": "getNote", "produces": ["application/json"], "parameters": [{ "name": "id", "in": "path", "required": true, "type": "integer" }],
+        "responses": { "200": { "description": "ok", "schema": { "$ref": "#/definitions/Note" } } } }
+    }
+  },
+  "definitions": {
+    "NewNote": { "type": "object", "required": ["title"], "properties": { "title": { "type": "string" }, "tags": { "type": "array", "items": { "type": "string" } } } },
+    "Note": { "allOf": [{ "$ref": "#/definitions/NewNote" }, { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } }] }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Files API", "version": "1.0.0" },
+  "paths": {
+    "/api/health": { "get": { "summary": "Health", "responses": { "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["success","message"], "properties": { "success": {"const": true}, "message": {"type":"string"} } } } } }, "500": { "$ref": "#/components/responses/Error" } } } },
+    "/api/folders": {
+      "get": { "summary": "List folders", "parameters": [ { "name": "parent_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } } ],
+        "responses": { "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["success","message"], "properties": { "success": {"const": true}, "message": {"type":"string"}, "data": { "type": "array", "items": { "type": "object", "required": ["id","name","starred","parent_id"], "properties": { "id": {"type":"string"}, "name": {"type":"string"}, "starred": {"type":"boolean"}, "parent_id": {"type": ["string","null"]} } } } } } } } }, "401": { "$ref": "#/components/responses/Error" } } },
+      "post": { "summary": "Create a folder", "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["name"], "properties": { "name": {"type":"string","minLength":1}, "parent_id": {"type":["string","null"]} } } } } },
+        "responses": { "201": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["success","message"], "properties": { "success": {"const": true}, "message": {"type":"string"}, "data": { "type": "object", "required": ["id","name"], "properties": { "id": {"type":"string"}, "name": {"type":"string"} } } } } } } } } }
+    },
+    "/api/folders/{id}": {
+      "get": { "summary": "Get folder details", "parameters": [ { "name": "id", "in": "path", "required": true, "schema": {"type":"string"} }, { "name": "with_stats", "in": "query", "schema": { "enum": ["true","false"] } } ],
+        "responses": { "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["success","message"], "properties": { "success": {"const": true}, "message": {"type":"string"}, "data": { "type": "object", "required": ["id","name"], "properties": { "id": {"type":"string"}, "name": {"type":"string"}, "file_count": {"type":"integer"} } } } } } } }, "404": { "$ref": "#/components/responses/Error" } } },
+      "delete": { "summary": "Delete a folder", "parameters": [ { "name": "id", "in": "path", "required": true, "schema": {"type":"string"} } ],
+        "responses": { "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object", "required": ["success","message"], "properties": { "success": {"const": true}, "message": {"type":"string"} } } } } } } }
+    },
+    "/api/auth/change-password": { "post": { "summary": "Change password */ evil", "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["current","next"], "properties": { "current": {"type":"string"}, "next": {"type":"string"} } } } } }, "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "type": "object", "properties": { "success": {"const": true}, "message": {"type":"string"} } } } } } } } },
+    "/api/files/v1": { "post": { "summary": "Upload", "requestBody": { "content": { "multipart/form-data": { "schema": { "type": "object", "properties": { "file": { "type": "string", "format": "binary" } } } } } }, "responses": { "201": { "description": "ok", "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "type": "object", "properties": { "id": {"type":"string"} } } } } } } } } } }
+  },
+  "components": {
+    "securitySchemes": { "bearerAuth": { "type": "http", "scheme": "bearer" } },
+    "responses": { "Error": { "description": "Error", "content": { "application/json": { "schema": { "type": "object", "required": ["success","message"], "properties": { "success": {"const": false}, "message": {"type":"string"}, "error": {"type":"string"} } } } } } }
+  }
+}
