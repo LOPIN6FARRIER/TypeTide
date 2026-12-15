@@ -77,6 +77,8 @@ This only applies to folder output. It moves a domain's file somewhere else in t
 
 `renames` maps a generated type name to the name you want (`"AuthLogin": "Login"`, `"FileInfo": "StoredFile"`). Both sides must be valid TypeScript identifiers. Renames apply wherever the type is written, moved files included.
 
+The key is the name as generated, number included: when two endpoints produce the same name they become `GetMusic` and `GetMusic2`, and each key renames only that one (`"GetMusic": "ListMusic", "GetMusic2": "GetMusicBySlug"`). Renaming an endpoint renames its `Params`, `Query`, `Body`, `Data` and `Response` types together.
+
 ## Private APIs and secrets
 
 | API expects | Configuration |

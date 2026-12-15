@@ -67,7 +67,7 @@ export interface CreateFolderBody {
 export type CreateFolderData = Folder;
 ```
 
-Names come from the method and the path: `GET /folders` is `ListFolders`, `POST /folders` is `CreateFolder`, `GET /folders/{id}` is `GetFolder`, `PUT`/`PATCH` is `UpdateFolder`, `DELETE` is `DeleteFolder`, and actions such as `POST /auth/login` are `AuthLogin`. A clean `operationId` wins over the path, and any name can be changed with **Renames**.
+Names come from the method and the path: `GET /folders` is `ListFolders`, `POST /folders` is `CreateFolder`, `GET /folders/{id}` is `GetFolder`, `PUT`/`PATCH` is `UpdateFolder`, `DELETE` is `DeleteFolder`, and actions such as `POST /auth/login` are `AuthLogin`. A clean `operationId` wins over the path, and any name can be changed with **Renames**. When two endpoints get the same name they are numbered (`GetMusic`, `GetMusic2`) and each one is renamed by its own key.
 
 ## Private APIs
 

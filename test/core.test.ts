@@ -104,3 +104,27 @@ test('Swagger 2.0 is converted to OpenAPI 3 on the fly', async () => {
 	assert.match(out, /export type ListNotesResponse = Note\[\];/);
 	assert.match(out, /export interface GetNoteParams \{\n  id: number;\n\}/);
 });
+
+test('renames apply to the final name: one type per key, numbered names included', async () => {
+	const ok = { '200': { description: 'ok', content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' } } } } } } };
+	const doc = {
+		openapi: '3.0.0',
+		info: { title: 'music', version: '1' },
+		paths: {
+			'/music': { get: { operationId: 'getMusic', responses: ok } },
+			'/music/{slug}': { get: { operationId: 'getMusic', parameters: [{ name: 'slug', in: 'path', required: true, schema: { type: 'string' } }], responses: ok } },
+		},
+	} as unknown as OpenApiDoc;
+	const plain = await single(doc);
+	assert.match(plain, /export interface GetMusicResponse \{/);
+	assert.match(plain, /export interface GetMusic2Params \{/);
+
+	const files = await generateTypes(doc, {
+		source: 'test', split: false, includePaths: false, importExtension: '',
+		renames: { GetMusic: 'ListMusic', GetMusic2: 'GetMusicBySlug' },
+	});
+	const out = files[0].content;
+	assert.match(out, /export interface ListMusicResponse \{/);
+	assert.match(out, /export interface GetMusicBySlugParams \{\n  slug: string;\n\}/);
+	assert.doesNotMatch(out, /ListMusic2|GetMusic2/);
+});

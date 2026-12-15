@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2
+
+- Fix: renames are matched against the final generated name. Two endpoints with the same name (`GetMusic`, `GetMusic2`) can now be renamed separately, and a key no longer renames both of them (which produced `ListMusic` and `ListMusic2`).
+
 ## 1.1.1
 
 - Fix: the extension failed to activate in 1.1.0 (`Cannot find module './impl/format'`), so no command worked (`command 'typetide.addSource' not found`). The bundle now uses the ESM build of `jsonc-parser`.

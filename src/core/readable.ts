@@ -70,6 +70,8 @@ class ReadableBuilder {
 	private readonly modelByHash = new Map<string, string>();
 	private readonly models: { name: string; schema: Schema }[] = [];
 	private readonly used = new Set<string>();
+	/** generated names (before renames) already handed out, so numbering ignores renames */
+	private readonly generated = new Set<string>();
 	private envelope?: { hash: string; schema: Schema; key: string; keyRequired: boolean; name: string };
 	/** while printing a model body, its own hash must not collapse into its name */
 	private printing?: string;
@@ -83,7 +85,7 @@ class ReadableBuilder {
 		// 1. Named component schemas keep their names.
 		for (const raw of Object.keys(this.doc.components?.schemas ?? {}).sort()) {
 			const pascal = pascalCase(raw) || 'Schema';
-			const name = this.claim(this.rename(RESERVED[pascal] ?? pascal));
+			const name = this.named(RESERVED[pascal] ?? pascal);
 			this.componentNames.set(raw, name);
 		}
 		// 2. A shared envelope ({ success, message, data }, { ok, result }, ...) becomes ApiResponse<T>.
@@ -154,7 +156,7 @@ class ReadableBuilder {
 
 		const endpoints: Endpoint[] = raw.map((r) => ({
 			...r,
-			base: this.claim(this.rename(endpointBase(r.operation, prefix, listish(r), collections, methodsByPath))),
+			base: this.named(endpointBase(r.operation, prefix, listish(r), collections, methodsByPath)),
 			group: groupOf(r.operation, prefix),
 		}));
 		return endpoints;
@@ -369,7 +371,7 @@ class ReadableBuilder {
 				continue;
 			}
 			const pascal = pascalCase(raw);
-			const name = this.claim(this.rename(RESERVED[pascal] ?? (pascal.startsWith('Api') ? pascal : `Api${pascal}`)));
+			const name = this.named(RESERVED[pascal] ?? (pascal.startsWith('Api') ? pascal : `Api${pascal}`));
 			out.push({ name, schema: s });
 		}
 		return out;
@@ -523,6 +525,19 @@ class ReadableBuilder {
 		}
 		this.used.add(candidate);
 		return candidate;
+	}
+
+	/**
+	 * Final name for a generated one. Duplicates are numbered first (GetMusic, GetMusic2), then the rename
+	 * keyed by that exact name applies: each key renames one type, and a numbered name can be renamed.
+	 */
+	private named(auto: string): string {
+		let generated = auto;
+		for (let i = 2; this.generated.has(generated) || this.used.has(generated); i++) {
+			generated = `${auto}${i}`;
+		}
+		this.generated.add(generated);
+		return this.claim(this.rename(generated));
 	}
 
 	private rename(name: string): string {
