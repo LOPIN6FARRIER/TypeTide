@@ -6,6 +6,6 @@ export const SECRET_PLACEHOLDER = '${secret}';
 export type SecretKind = 'header' | 'query';
 
 /** One secret per project folder + source + header (case-insensitive) or query parameter. */
-export function secretKey(folder: vscode.WorkspaceFolder, source: string, name: string, kind: SecretKind = 'header'): string {
-	return `typetide:${folder.uri.toString()}::${source}::${kind}:${kind === 'header' ? name.toLowerCase() : name}`;
+export function secretKey(projectRoot: vscode.Uri, source: string, name: string, kind: SecretKind = 'header'): string {
+	return `typetide:${projectRoot.toString()}::${source}::${kind}:${kind === 'header' ? name.toLowerCase() : name}`;
 }

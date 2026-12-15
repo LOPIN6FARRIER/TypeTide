@@ -49,6 +49,35 @@ test('split layout: one file per domain, common.ts and index.ts', async () => {
 	assert.match(index, /export type \* from '\.\/folders';/);
 });
 
+test('domain destinations move a file and keep imports working', async () => {
+	const doc = fixture('files-api.json');
+	const warnings: string[] = [];
+	const files = await generateTypes(doc, {
+		source: 'test', split: true, includePaths: false, importExtension: '.js',
+		placement: { Folders: '../../features/folders/', files: '../../features/files/api.ts', nope: 'x/' },
+		outputDir: 'src/types/api',
+		warn: (m) => warnings.push(m),
+	});
+	const byPath = new Map(files.map((f) => [f.path, f.content]));
+	assert.ok(byPath.has('../../features/folders/folders.ts'), [...byPath.keys()].join(', '));
+	assert.ok(byPath.has('../../features/files/api.ts'), [...byPath.keys()].join(', '));
+	assert.ok(!byPath.has('folders.ts'));
+	const index = byPath.get('index.ts')!;
+	assert.match(index, /export type \* from '\.\.\/\.\.\/features\/folders\/folders\.js';/);
+	assert.match(index, /export type \* from '\.\.\/\.\.\/features\/files\/api\.js';/);
+	const folders = byPath.get('../../features/folders/folders.ts')!;
+	assert.match(folders, /from '\.\.\/\.\.\/types\/api\/common\.js';/);
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0], /"nope"/);
+});
+
+test('two domains in the same destination is an error', async () => {
+	await assert.rejects(generateTypes(fixture('files-api.json'), {
+		source: 'test', split: true, includePaths: false, importExtension: '',
+		placement: { folders: 'common.ts' },
+	}), /both be written to common\.ts/);
+});
+
 test('output does not depend on the clock', async () => {
 	const doc = fixture('fastapi.yaml');
 	assert.equal(await single(doc), await single(doc));

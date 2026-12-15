@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0
+
+- Several projects in one window: a folder below the opened one (`front/`, `backend/`) can hold its own `.vscode/settings.json` with sources. **Add API source** asks which project gets it (or browse to any folder inside the workspace); paths, secrets and `includePaths` / `importExtension` are per project. Discovery only goes down from the opened folders.
+- `domainOutputs`: in folder mode, send a domain's file to another folder or file of the project; imports and `index.ts` follow. Editable in the form, with the spec's domains suggested after Test connection.
+
 ## 1.0.0
 
 First release.

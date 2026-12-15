@@ -1,5 +1,9 @@
 import * as vscode from 'vscode';
-import { readSettings, readSourceList, readSources, writeSourceList, type Source } from './config';
+import * as path from 'node:path';
+import {
+	candidateProjects, findProjects, projectAt, readSettings, readSourceList, readSources, settingsUri, writeSourceList,
+	type Project, type Source,
+} from './config';
 import { isEmptyDiff, summarizeDiff } from './core/diff';
 import { Engine, type SyncResult } from './engine';
 import { openSourceForm } from './sourceForm';
@@ -7,6 +11,7 @@ import { SourceItem, SourcesView } from './sourcesView';
 import { StatusBar } from './statusBar';
 
 let sources: Source[] = [];
+let projects: Project[] = [];
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
 	const log = vscode.window.createOutputChannel('TypeTide', { log: true });
@@ -18,14 +23,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
 	let reportedProblems = '';
 	const reload = async () => {
-		const read = readSources();
+		projects = await findProjects();
+		const read = await readSources(projects);
 		sources = read.sources;
 		const problems = read.problems.join('\n');
 		if (problems && problems !== reportedProblems) {
 			read.problems.forEach((p) => log.warn(p));
 			void vscode.window.showWarningMessage(`TypeTide: ${read.problems[0]}`, 'Open settings').then((pick) => {
 				if (pick) {
-					void vscode.commands.executeCommand('workbench.action.openWorkspaceSettings', 'typetide.sources');
+					void vscode.commands.executeCommand('typetide.openSettings');
 				}
 			});
 		}
@@ -123,19 +129,57 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		});
 	};
 
-	const pickFolder = async (): Promise<vscode.WorkspaceFolder | undefined> => {
+	/**
+	 * The project that consumes the API: a workspace folder or a folder below one (`front/` inside the folder
+	 * that was opened). Its own .vscode/settings.json gets the source and paths are relative to it.
+	 */
+	const pickProject = async (): Promise<Project | undefined> => {
 		const folders = vscode.workspace.workspaceFolders ?? [];
 		if (folders.length === 0) {
 			void vscode.window.showWarningMessage('TypeTide: open a project folder first.');
 			return undefined;
 		}
-		return folders.length === 1 ? folders[0] : vscode.window.showWorkspaceFolderPick({ placeHolder: 'Which project consumes this API?' });
+		const candidates = await vscode.window.withProgress(
+			{ location: vscode.ProgressLocation.Window, title: 'TypeTide: looking for projects' },
+			() => candidateProjects(projects),
+		);
+		if (candidates.length === 1) {
+			return candidates[0];
+		}
+		const withSources = new Set(sources.map((s) => s.project.root.toString()));
+		type Item = vscode.QuickPickItem & { project?: Project; browse?: boolean };
+		const items: Item[] = candidates.map((p) => ({
+			label: p.rel ? `$(folder) ${p.rel}` : `$(root-folder) ${p.folder.name}`,
+			description: [p.rel && folders.length > 1 ? p.folder.name : '', withSources.has(p.root.toString()) ? 'has sources' : ''].filter(Boolean).join(' · '),
+			detail: p.rel ? `${p.rel}/.vscode/settings.json` : 'workspace settings',
+			project: p,
+		}));
+		items.push({ label: '', kind: vscode.QuickPickItemKind.Separator }, { label: '$(folder-opened) Choose another folder…', browse: true });
+		const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Which project consumes this API? Its types and settings go there.' });
+		if (!pick?.browse) {
+			return pick?.project;
+		}
+		const chosen = await vscode.window.showOpenDialog({
+			canSelectFolders: true,
+			canSelectFiles: false,
+			canSelectMany: false,
+			defaultUri: folders[0].uri,
+			openLabel: 'Use this project',
+		});
+		if (!chosen?.[0]) {
+			return undefined;
+		}
+		const project = projectAt(chosen[0]);
+		if (!project) {
+			void vscode.window.showWarningMessage('TypeTide: choose a folder inside the open workspace.');
+		}
+		return project;
 	};
 
-	const afterSave = async (folder: vscode.WorkspaceFolder, name: string, syncAfter: boolean) => {
-		log.info(`saved source "${name}" in ${folder.name}`);
+	const afterSave = async (project: Project, name: string, syncAfter: boolean) => {
+		log.info(`saved source "${name}" in ${project.name}`);
 		await reload();
-		const saved = sources.find((s) => s.folder.uri.toString() === folder.uri.toString() && s.name === name);
+		const saved = sources.find((s) => s.project.root.toString() === project.root.toString() && s.name === name);
 		if (saved && syncAfter) {
 			await syncAll([saved]);
 		}
@@ -145,12 +189,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		if (sources.length <= 1) {
 			return sources[0];
 		}
-		const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+		const many = new Set(sources.map((s) => s.project.root.toString())).size > 1;
 		const pick = await vscode.window.showQuickPick(
 			sources.map((s) => ({
 				label: s.name,
 				description: engine.state(s).status,
-				detail: `${s.url} → ${multiRoot ? `${s.folder.name}/` : ''}${s.output}`,
+				detail: `${s.url} → ${many ? `${s.project.name}/` : ''}${s.output}`,
 				source: s,
 			})),
 			{ placeHolder: 'Which API?' },
@@ -191,13 +235,32 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			}
 			await vscode.window.showTextDocument(target, { preview: true });
 		}),
-		vscode.commands.registerCommand('typetide.openSettings', () =>
-			vscode.commands.executeCommand('workbench.action.openWorkspaceSettingsFile')),
+		vscode.commands.registerCommand('typetide.openSettings', async () => {
+			const withSources = projects.filter((p) => sources.some((s) => s.project.root.toString() === p.root.toString()));
+			const choices = withSources.length ? withSources : projects.slice(0, 1);
+			let project = choices[0];
+			if (choices.length > 1) {
+				const pick = await vscode.window.showQuickPick(
+					choices.map((p) => ({ label: p.name, detail: path.join(p.rel, '.vscode', 'settings.json'), project: p })),
+					{ placeHolder: 'Settings of which project?' },
+				);
+				project = pick?.project as Project;
+			}
+			if (!project) {
+				return;
+			}
+			try {
+				await vscode.workspace.fs.stat(settingsUri(project));
+				await vscode.window.showTextDocument(settingsUri(project));
+			} catch {
+				await vscode.commands.executeCommand('workbench.action.openWorkspaceSettingsFile');
+			}
+		}),
 		vscode.commands.registerCommand('typetide.showOutput', () => log.show()),
 		vscode.commands.registerCommand('typetide.addSource', async () => {
-			const folder = await pickFolder();
-			if (folder) {
-				openSourceForm({ folder }, context.secrets, readSettings().timeoutMs, (name, syncAfter) => afterSave(folder, name, syncAfter));
+			const project = await pickProject();
+			if (project) {
+				await openSourceForm({ project }, context.secrets, (await readSettings()).timeoutMs, (name, syncAfter) => afterSave(project, name, syncAfter));
 			}
 		}),
 		vscode.commands.registerCommand('typetide.editSource', async (item?: SourceItem) => {
@@ -205,9 +268,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			if (!source) {
 				return;
 			}
-			const index = readSourceList(source.folder).findIndex((s) => s.name === source.name);
-			openSourceForm({ folder: source.folder, index: index >= 0 ? index : undefined }, context.secrets, readSettings().timeoutMs,
-				(name, syncAfter) => afterSave(source.folder, name, syncAfter));
+			const index = (await readSourceList(source.project)).findIndex((s) => s.name === source.name);
+			await openSourceForm({ project: source.project, index: index >= 0 ? index : undefined }, context.secrets, (await readSettings()).timeoutMs,
+				(name, syncAfter) => afterSave(source.project, name, syncAfter));
 		}),
 		vscode.commands.registerCommand('typetide.removeSource', async (item?: SourceItem) => {
 			const source = item instanceof SourceItem ? item.source : await pickSource();
@@ -217,14 +280,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			const withFiles = 'Remove and delete generated files';
 			const pick = await vscode.window.showWarningMessage(
 				`Remove the API source "${source.name}"?`,
-				{ modal: true, detail: `It will be removed from .vscode/settings.json. The generated types in ${source.output} stay unless you also delete them.` },
+				{ modal: true, detail: `It will be removed from ${source.project.rel ? `${source.project.rel}/` : ''}.vscode/settings.json. The generated types in ${source.output} stay unless you also delete them.` },
 				'Remove',
 				withFiles,
 			);
 			if (!pick) {
 				return;
 			}
-			await writeSourceList(source.folder, readSourceList(source.folder).filter((s) => s.name !== source.name));
+			await writeSourceList(source.project, (await readSourceList(source.project)).filter((s) => s.name !== source.name));
 			if (pick === withFiles) {
 				const removed = await engine.removeGenerated(source);
 				log.info(`[${source.name}] removed source and ${removed} generated file${removed === 1 ? '' : 's'}`);
@@ -237,19 +300,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		vscode.workspace.onDidChangeConfiguration(async (e) => {
 			if (e.affectsConfiguration('typetide')) {
 				await reload();
-				schedule();
+				await schedule();
 			}
 		}),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => reload()),
 	);
 
+	// Nested projects' settings.json files are not VS Code settings: watch them ourselves.
+	const watcher = vscode.workspace.createFileSystemWatcher('**/.vscode/settings.json');
+	let pendingReload: NodeJS.Timeout | undefined;
+	const reloadSoon = (uri: vscode.Uri) => {
+		const project = projectAt(vscode.Uri.joinPath(uri, '..', '..'));
+		if (!project?.rel || uri.fsPath.split(path.sep).includes('node_modules')) {
+			return;
+		}
+		clearTimeout(pendingReload);
+		pendingReload = setTimeout(() => void reload().then(schedule), 300);
+	};
+	context.subscriptions.push(watcher, watcher.onDidChange(reloadSoon), watcher.onDidCreate(reloadSoon), watcher.onDidDelete(reloadSoon),
+		{ dispose: () => clearTimeout(pendingReload) });
+
 	let timer: NodeJS.Timeout | undefined;
-	const schedule = () => {
+	const schedule = async () => {
 		if (timer) {
 			clearInterval(timer);
 			timer = undefined;
 		}
-		const minutes = readSettings().checkIntervalMinutes;
+		const minutes = (await readSettings()).checkIntervalMinutes;
 		if (minutes > 0) {
 			timer = setInterval(() => void checkAll(sources, false), minutes * 60_000);
 		}
@@ -257,8 +334,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	context.subscriptions.push({ dispose: () => timer && clearInterval(timer) });
 
 	await reload();
-	schedule();
-	if (readSettings().checkOnStartup && sources.length) {
+	await schedule();
+	if ((await readSettings()).checkOnStartup && sources.length) {
 		void checkAll(sources, false).then(() => {
 			const pending = sources.filter((s) => engine.state(s).status === 'pending');
 			if (pending.length) {

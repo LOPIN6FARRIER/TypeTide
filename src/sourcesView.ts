@@ -8,12 +8,15 @@ export class SourceItem extends vscode.TreeItem {
 	constructor(readonly source: Source, state: SourceState, multiRoot: boolean) {
 		super(source.name, vscode.TreeItemCollapsibleState.Collapsed);
 		this.id = source.id;
-		this.description = STATUS_TEXT[state.status] + (multiRoot ? ` · ${source.folder.name}` : '');
+		this.description = STATUS_TEXT[state.status] + (multiRoot ? ` · ${source.project.name}` : '');
 		this.iconPath = STATUS_ICON[state.status];
 		this.contextValue = 'typetide.source';
 		const tip = new vscode.MarkdownString(undefined, true);
 		tip.appendMarkdown(`**${source.name}** - ${STATUS_TEXT[state.status]}\n\n`);
-		tip.appendText(`${source.url}\n→ ${source.output}`);
+		tip.appendText(`${source.url}\n→ ${source.project.name}/${source.output}`);
+		for (const [domain, target] of Object.entries(source.split ? source.domainOutputs ?? {} : {})) {
+			tip.appendText(`\n   ${domain} → ${target}`);
+		}
 		if (state.error) {
 			tip.appendMarkdown('\n\n');
 			tip.appendText(state.error);
@@ -64,7 +67,7 @@ export class SourcesView implements vscode.TreeDataProvider<vscode.TreeItem> {
 	}
 
 	getChildren(parent?: vscode.TreeItem): vscode.TreeItem[] {
-		const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+		const multiRoot = new Set(this.sources().map((s) => s.project.root.toString())).size > 1;
 		if (!parent) {
 			return this.sources().map((s) => new SourceItem(s, this.engine.state(s), multiRoot));
 		}
@@ -83,6 +86,9 @@ export class SourcesView implements vscode.TreeDataProvider<vscode.TreeItem> {
 				arguments: [parent],
 			}),
 		];
+		for (const [domain, target] of Object.entries(source.split ? source.domainOutputs ?? {} : {})) {
+			items.push(new DetailItem(domain, `→ ${target}`, 'symbol-namespace'));
+		}
 		if (state.lastSync) {
 			items.push(new DetailItem('Synced', new Date(state.lastSync).toLocaleString(), 'history'));
 		}

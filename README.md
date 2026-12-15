@@ -22,6 +22,8 @@ Point TypeTide at an `openapi.json` or `swagger.json` (Express, katax, FastAPI, 
 - **Change detection.** Checks on startup (and optionally every N minutes) and shows the endpoint diff. It never overwrites your files on its own.
 - **Private APIs.** Bearer tokens, API keys, Basic auth and key-in-the-URL, with secrets stored encrypted on your machine, never in `settings.json`.
 - **Quiet git history.** Files only change when the API does, and files of domains that disappear are removed (only files TypeTide wrote).
+- **Several projects in one window.** Open the folder that holds your `front/` and `backend/` repos and add a source to `front/`: its own `.vscode/settings.json` gets it and the types go there.
+- **Domain destinations.** In folder mode, send `auth` to `src/features/auth/` and `users` to `src/features/users/api.ts`; imports and `index.ts` follow.
 - **Panel in the Activity Bar** with every source, its status, last sync and pending changes.
 
 ## Getting started
@@ -101,12 +103,34 @@ Sources live in the project's `.vscode/settings.json` (the form writes them for 
 
 | Setting | Default | |
 |---|---|---|
-| `typetide.sources` | `[]` | `name`, `url`, `output` (`.ts` file or folder), optional `headers`, `query`, `renames`, `enabled`. Only read from workspace settings, so sources never leak into other projects. |
+| `typetide.sources` | `[]` | `name`, `url`, `output` (`.ts` file or folder), optional `headers`, `query`, `renames`, `domainOutputs`, `enabled`. Only read from workspace settings, so sources never leak into other projects. |
 | `typetide.includePaths` | `false` | Also emit openapi-typescript's raw `paths` / `components`, for [openapi-fetch](https://openapi-ts.dev/openapi-fetch/). |
 | `typetide.importExtension` | `""` | Extension in imports between generated files: empty for bundlers, `.js` for `node16` / `nodenext`. |
 | `typetide.checkOnStartup` | `true` | Check every source when the project opens. |
 | `typetide.checkIntervalMinutes` | `0` | Periodic check; 0 turns it off. |
 | `typetide.requestTimeoutSeconds` | `15` | Timeout per request. |
+
+## Several projects in one folder
+
+If you open a folder that contains several repos (`suah/front`, `suah/backend`, `suah/admin`), **+** asks which project consumes the API. Pick `front` and the source is saved in `front/.vscode/settings.json`; `output` and local spec paths are relative to `front/`, and `typetide.includePaths` / `typetide.importExtension` can be set there too. TypeTide looks for these files only below the opened folder (skipping `node_modules`, `dist`...), never above it. Opening `front/` on its own later uses the same settings.
+
+## Domain destinations
+
+With **One file per domain**, every domain lands in the output folder. To put one next to the feature that uses it, add a destination (the form lists the domains after **Test connection**):
+
+```jsonc
+{
+  "name": "files",
+  "url": "https://api.example.com/openapi.json",
+  "output": "src/types/files-api/",
+  "domainOutputs": {
+    "auth": "src/features/auth/",          // folder: auth.ts goes inside
+    "folders": "src/features/folders/api.ts" // exact file
+  }
+}
+```
+
+Keys match the domain or its file name (`api-keys`, `API Keys`). `common.ts` and `index.ts` stay in the output folder and imports between the files are rewritten to follow them. Paths must be inside the project.
 
 ## Commands
 
@@ -121,7 +145,7 @@ Sources live in the project's `.vscode/settings.json` (the form writes them for 
 ## Notes
 
 - OpenAPI 3.0, 3.1 and 3.2, JSON or YAML. Swagger 2.0 documents are converted to OpenAPI 3 automatically.
-- `output` must be inside the project folder.
+- `output` and `domainOutputs` must be inside the project folder.
 - TypeTide only runs in trusted workspaces, since it downloads URLs and writes files from the workspace settings.
 
 ## License

@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import type { ReadableParts } from './readable';
 
 export interface OutputFile {
@@ -12,6 +13,15 @@ export interface LayoutOptions {
 	raw?: string;
 	/** Extension used in relative imports: '' (bundlers, the default) or '.js' (Node16/NodeNext). */
 	importExtension: string;
+	/**
+	 * Split layout only: domain (its name or its file name, case and dashes ignored) → where its file goes,
+	 * relative to the output folder (`../features/auth/api.ts`). A value ending in `/` is a folder that
+	 * gets `<domain>.ts`. Imports between the files follow them.
+	 */
+	placement?: Record<string, string>;
+	/** The output folder relative to the project (`src/types/api`), so imports can climb out of it and back. */
+	outputDir?: string;
+	warn?: (message: string) => void;
 }
 
 /** Everything in one file: models first, then each domain's endpoints, then the raw types if asked. */
@@ -36,7 +46,8 @@ export function layoutSingle(parts: ReadableParts, opts: LayoutOptions): string 
 export function layoutSplit(parts: ReadableParts, opts: LayoutOptions): OutputFile[] {
 	const modelNames = new Set(parts.models.map((m) => m.name));
 	const modelRefs = new Map(parts.models.map((m) => [m.name, references(m.code, modelNames, m.name)]));
-	const fileOf = fileNames(parts.groups.map((g) => g.group));
+	const fileOf = domainFileNames(parts.groups.map((g) => g.group));
+	const pathOf = placeDomains(fileOf, opts);
 
 	// Which domains need each model, directly or through another model.
 	const users = new Map<string, Set<string>>(parts.models.map((m) => [m.name, new Set<string>()]));
@@ -79,6 +90,8 @@ export function layoutSplit(parts: ReadableParts, opts: LayoutOptions): OutputFi
 
 	const files: OutputFile[] = [];
 	const ext = opts.importExtension;
+	const base = opts.outputDir ?? '';
+	const importPath = (from: string, to: string) => `${relativeImport(posix.join(base, from), posix.join(base, to))}${ext}`;
 
 	const commonModels = parts.models.filter((m) => home.get(m.name) === COMMON);
 	if (commonModels.length) {
@@ -88,12 +101,13 @@ export function layoutSplit(parts: ReadableParts, opts: LayoutOptions): OutputFi
 	for (const g of parts.groups) {
 		const own = parts.models.filter((m) => home.get(m.name) === g.group);
 		const body = [...own.map((m) => m.code), g.code].join('\n\n');
+		const file = pathOf.get(g.group)!;
 		const needed = [...references(body, modelNames)].filter((n) => home.get(n) === COMMON).sort();
-		const imports = needed.length ? `import type { ${needed.join(', ')} } from './common${ext}';\n\n` : '';
+		const imports = needed.length ? `import type { ${needed.join(', ')} } from '${importPath(file, 'common.ts')}';\n\n` : '';
 		const sections = [own.length ? `// ---------- Models ----------\n\n${own.map((m) => m.code).join('\n\n')}` : '', `// ---------- Endpoints ----------\n\n${g.code}`]
 			.filter(Boolean)
 			.join('\n\n');
-		files.push({ path: `${fileOf.get(g.group)}.ts`, content: `${opts.header}\n\n${imports}${sections}\n` });
+		files.push({ path: file, content: `${opts.header}\n\n${imports}${sections}\n` });
 	}
 
 	if (opts.raw) {
@@ -101,11 +115,10 @@ export function layoutSplit(parts: ReadableParts, opts: LayoutOptions): OutputFi
 	}
 
 	const reexports = files
-		.map((f) => f.path.replace(/\.ts$/, ''))
-		.filter((p) => p !== 'openapi')
-		.map((p) => `export type * from './${p}${ext}';`);
+		.filter((f) => f.path !== 'openapi.ts')
+		.map((f) => `export type * from '${importPath('index.ts', f.path)}';`);
 	if (opts.raw && /^export interface paths\b/m.test(opts.raw)) {
-		reexports.push(`export type { paths, components, operations } from './openapi${ext}';`);
+		reexports.push(`export type { paths, components, operations } from '${importPath('index.ts', 'openapi.ts')}';`);
 	}
 	files.push({ path: 'index.ts', content: `${opts.header}\n\n${reexports.join('\n')}\n` });
 	return files;
@@ -126,8 +139,47 @@ function references(code: string, names: Set<string>, self?: string): Set<string
 	return found;
 }
 
+/** Where each domain's file goes, relative to the output folder. Two files in one place is an error. */
+function placeDomains(fileOf: Map<string, string>, opts: LayoutOptions): Map<string, string> {
+	const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+	const wanted = new Map(Object.entries(opts.placement ?? {}).map(([domain, target]) => [key(domain), { domain, target }]));
+	const used = new Set<string>();
+	const out = new Map<string, string>();
+	for (const [group, file] of fileOf) {
+		const hit = wanted.get(key(file)) ?? wanted.get(key(group));
+		let target = `${file}.ts`;
+		if (hit) {
+			used.add(hit.domain);
+			target = posix.normalize(hit.target.endsWith('/') ? posix.join(hit.target, `${file}.ts`) : hit.target);
+		}
+		out.set(group, target);
+	}
+	for (const { domain } of wanted.values()) {
+		if (!used.has(domain)) {
+			opts.warn?.(`domainOutputs: the spec has no domain "${domain}" (domains: ${[...fileOf.values()].join(', ')}).`);
+		}
+	}
+	const taken = new Map<string, string>([['common.ts', 'common'], ['index.ts', 'index'], ['openapi.ts', 'openapi']]);
+	for (const [group, target] of out) {
+		const other = taken.get(target.toLowerCase());
+		if (other !== undefined) {
+			throw new Error(`domainOutputs: "${group}" and "${other}" would both be written to ${target}.`);
+		}
+		taken.set(target.toLowerCase(), group);
+	}
+	return out;
+}
+
+/** `./common`, `../../types/api/common`: from one generated file to another, both relative to the project. */
+function relativeImport(from: string, to: string): string {
+	// A deep virtual root keeps `..` segments meaningful without touching the real file system or cwd.
+	const root = `/${'_/'.repeat(64)}`;
+	const rel = posix.relative(posix.dirname(root + from), root + to).replace(/(\.d)?\.[cm]?ts$/i, '');
+	return rel.startsWith('../') ? rel : `./${rel}`;
+}
+
 /** `files` → `files`, `API Keys` → `api-keys`; never `common`, `index` or `openapi`, never twice. */
-function fileNames(groups: string[]): Map<string, string> {
+export function domainFileNames(groups: string[]): Map<string, string> {
 	const used = new Set(['common', 'index', 'openapi']);
 	const out = new Map<string, string>();
 	for (const group of groups) {

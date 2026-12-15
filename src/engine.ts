@@ -1,5 +1,6 @@
+import { posix, relative, sep } from 'node:path';
 import * as vscode from 'vscode';
-import { readSettings, type Source } from './config';
+import { isInside, readSettings, type Source } from './config';
 import { describeDiff, diffFingerprints, fingerprint, isEmptyDiff, summarizeDiff, type Fingerprint, type SpecDiff } from './core/diff';
 import { GENERATED_MARKER, generateTypes } from './core/generate';
 import { expandEnv, isRemote, loadSpec, SpecError } from './core/spec';
@@ -73,18 +74,25 @@ export class Engine implements vscode.Disposable {
 			this.set(source, { ...this.state(source), status: 'busy', error: undefined });
 			try {
 				const { doc, hash } = await this.load(source);
-				const settings = readSettings();
+				const settings = await readSettings(source.project);
 				const files = await generateTypes(doc, {
 					source: source.url,
 					split: source.split,
 					includePaths: settings.includePaths,
 					importExtension: settings.importExtension,
 					renames: source.renames,
+					placement: source.placement,
+					outputDir: relative(source.project.root.fsPath, source.outputUri.fsPath).split(sep).join('/'),
+					warn: (message) => this.log.warn(`[${source.name}] ${message}`),
 				});
 				const previous = this.persisted(source);
 
 				let changed = 0;
-				const uris = files.map((f) => (f.path ? vscode.Uri.joinPath(source.outputUri, ...f.path.split('/')) : source.outputUri));
+				const uris = files.map((f) => (f.path ? source.outputUri.with({ path: posix.join(source.outputUri.path, f.path) }) : source.outputUri));
+				const outside = uris.find((u) => !isInside(source.project, u));
+				if (outside) {
+					throw new SpecError(`${vscode.workspace.asRelativePath(outside)} is outside ${source.project.name}.`);
+				}
 				for (const [i, file] of files.entries()) {
 					if (await writeIfChanged(uris[i], file.content)) {
 						changed++;
@@ -169,10 +177,10 @@ export class Engine implements vscode.Disposable {
 		delete all[source.id];
 		await this.memento.update(STATE_KEY, all);
 		for (const header of Object.keys(source.headers ?? {})) {
-			await this.secrets.delete(secretKey(source.folder, source.name, header, 'header'));
+			await this.secrets.delete(secretKey(source.project.root, source.name, header, 'header'));
 		}
 		for (const param of Object.keys(source.query ?? {})) {
-			await this.secrets.delete(secretKey(source.folder, source.name, param, 'query'));
+			await this.secrets.delete(secretKey(source.project.root, source.name, param, 'query'));
 		}
 	}
 
@@ -191,7 +199,7 @@ export class Engine implements vscode.Disposable {
 		const headers = await this.resolve(source, source.headers, 'header');
 		const query = await this.resolve(source, source.query, 'query');
 		this.log.debug(`[${source.name}] loading ${isRemote(source.url) ? source.url : `file ${source.url}`}`);
-		return loadSpec(source.url, { baseDir: source.folder.uri.fsPath, headers, query, timeoutMs: readSettings().timeoutMs });
+		return loadSpec(source.url, { baseDir: source.project.root.fsPath, headers, query, timeoutMs: (await readSettings()).timeoutMs });
 	}
 
 	/** `${secret}` → SecretStorage, `${env:NAME}` → environment, anything else as written. */
@@ -200,7 +208,7 @@ export class Engine implements vscode.Disposable {
 		const label = kind === 'header' ? 'header' : 'query parameter';
 		for (const [key, value] of Object.entries(values ?? {})) {
 			if (value === SECRET_PLACEHOLDER) {
-				const secret = await this.secrets.get(secretKey(source.folder, source.name, key, kind));
+				const secret = await this.secrets.get(secretKey(source.project.root, source.name, key, kind));
 				if (secret === undefined) {
 					throw new SpecError(`${label} "${key}" is a secret that isn't set on this machine. Edit the source to enter it.`);
 				}

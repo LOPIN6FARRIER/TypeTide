@@ -2,7 +2,7 @@
   "name": "typetide",
   "displayName": "TypeTide",
   "description": "Keep your TypeScript types in sync with any OpenAPI spec. Watches remote APIs, shows what changed, and regenerates types where you want them.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "VinicioSamuelEsparzaOrtiz",
   "license": "MIT",
   "repository": {
@@ -116,7 +116,7 @@
         "typetide.sources": {
           "type": "array",
           "default": [],
-          "markdownDescription": "OpenAPI sources to turn into TypeScript types. `url` can be an http(s) URL or a path relative to the workspace. `output` is relative to the workspace: a `.ts` file, or a folder (`src/types/files-api/`) to get one file per domain. Set it in the workspace settings (`.vscode/settings.json`): sources in the user settings are ignored, so they never leak into other projects.",
+          "markdownDescription": "OpenAPI sources to turn into TypeScript types. `url` can be an http(s) URL or a path relative to the project. `output` is relative to the project: a `.ts` file, or a folder (`src/types/files-api/`) to get one file per domain. Set it in the project's `.vscode/settings.json`: sources in the user settings are ignored, so they never leak into other projects. A folder below the opened one (`front/`, `backend/`) can have its own `.vscode/settings.json` with sources: TypeTide finds it and writes its types there.",
           "items": {
             "type": "object",
             "required": [
@@ -154,6 +154,20 @@
                   "type": "string"
                 },
                 "markdownDescription": "Rename generated types, e.g. `{ \"AuthLogin\": \"Login\", \"FileInfo\": \"StoredFile\" }`."
+              },
+              "query": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "markdownDescription": "Query parameters added to the spec URL, e.g. `{ \"api_key\": \"${secret}\" }`."
+              },
+              "domainOutputs": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "markdownDescription": "Folder output only: send a domain's file elsewhere in the project. A folder (`src/features/auth/`) gets `auth.ts`; a `.ts` path is used as is. E.g. `{ \"auth\": \"src/features/auth/\", \"users\": \"src/features/users/api.ts\" }`. Imports and `index.ts` follow the files."
               }
             }
           },
@@ -318,6 +332,7 @@
     "test:core": "esbuild test/core.test.ts --bundle --platform=node --format=cjs --outfile=out/core.test.js --log-level=warning && node --test out/core.test.js"
   },
   "dependencies": {
+    "jsonc-parser": "^3.3.1",
     "openapi-typescript": "^7.13.0",
     "swagger2openapi": "^7.0.8",
     "typescript": "~5.9.3",

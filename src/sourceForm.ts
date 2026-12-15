@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import { isFolderOutput, readSourceList, writeSourceList, type SourceConfig } from './config';
+import { isFolderOutput, readSourceList, writeSourceList, type Project, type SourceConfig } from './config';
+import { listDomains } from './core/generate';
 import { listOperations } from './core/operations';
 import { expandEnv, loadSpec } from './core/spec';
 import { SECRET_PLACEHOLDER, secretKey, type SecretKind } from './secrets';
 
-/** What the form edits: a new source, or the entry at `index` of a folder's `typetide.sources`. */
+/** What the form edits: a new source, or the entry at `index` of a project's `typetide.sources`. */
 export interface FormTarget {
-	folder: vscode.WorkspaceFolder;
+	project: Project;
 	index?: number;
 }
 
@@ -21,6 +22,8 @@ interface FormValues {
 	headers: SecretRow[];
 	query: SecretRow[];
 	renames: [string, string][];
+	/** Folder output only: [domain, path inside the project]. */
+	domainOutputs: [string, string][];
 	enabled: boolean;
 }
 
@@ -32,15 +35,16 @@ type FromWebview =
 const open = new Map<string, vscode.WebviewPanel>();
 
 /** Opens (or focuses) the add/edit form. Resolves with the saved source name, or undefined if closed. */
-export function openSourceForm(
+export async function openSourceForm(
 	target: FormTarget,
 	secrets: vscode.SecretStorage,
 	timeoutMs: number,
 	onSaved: (name: string, syncAfter: boolean) => void,
-): void {
-	const list = readSourceList(target.folder);
+): Promise<void> {
+	const { project } = target;
+	const list = await readSourceList(project);
 	const current = target.index !== undefined ? list[target.index] : undefined;
-	const key = `${target.folder.uri.toString()}::${current?.name ?? '+new'}`;
+	const key = `${project.root.toString()}::${current?.name ?? '+new'}`;
 	const existing = open.get(key);
 	if (existing) {
 		existing.reveal();
@@ -64,10 +68,12 @@ export function openSourceForm(
 		headers: toRows(current?.headers),
 		query: toRows(current?.query),
 		renames: Object.entries(current?.renames ?? {}),
+		domainOutputs: Object.entries(current?.domainOutputs ?? {}),
 		enabled: current?.enabled !== false,
 	};
 	const otherNames = list.filter((_, i) => i !== target.index).map((s) => s.name);
-	panel.webview.html = formHtml(panel.webview, initial, !current, otherNames, target.folder.name);
+	const where = `${project.rel ? `${project.rel}/` : ''}.vscode/settings.json`;
+	panel.webview.html = formHtml(panel.webview, initial, !current, otherNames, project.name, where);
 
 	panel.webview.onDidReceiveMessage(async (msg: FromWebview) => {
 		if (msg.type === 'cancel') {
@@ -75,8 +81,8 @@ export function openSourceForm(
 			return;
 		}
 		if (msg.type === 'test') {
-			const result = await testConnection(msg.values, target.folder, timeoutMs, (name, kind) =>
-				current ? secrets.get(secretKey(target.folder, current.name, name, kind)) : Promise.resolve(undefined));
+			const result = await testConnection(msg.values, project, timeoutMs, (name, kind) =>
+				current ? secrets.get(secretKey(project.root, current.name, name, kind)) : Promise.resolve(undefined));
 			void panel.webview.postMessage({ type: 'testResult', ...result });
 			return;
 		}
@@ -87,15 +93,15 @@ export function openSourceForm(
 				return;
 			}
 			const entry = toConfig(msg.values, current);
-			await saveSecrets(secrets, target.folder, msg.values, current);
-			const fresh = readSourceList(target.folder);
+			await saveSecrets(secrets, project.root, msg.values, current);
+			const fresh = await readSourceList(project);
 			const index = target.index !== undefined && fresh[target.index]?.name === current?.name ? target.index : undefined;
 			if (index !== undefined) {
 				fresh[index] = entry;
 			} else {
 				fresh.push(entry);
 			}
-			await writeSourceList(target.folder, fresh);
+			await writeSourceList(project, fresh);
 			panel.dispose();
 			onSaved(entry.name, msg.syncAfter);
 		}
@@ -129,6 +135,15 @@ export function validate(v: FormValues, otherNames: string[]): string | undefine
 			return `Renames: "${from}" → "${to}" must both be valid TypeScript names.`;
 		}
 	}
+	for (const [domain, target] of v.domainOutputs ?? []) {
+		if (!domain.trim() && !target.trim()) {
+			continue;
+		}
+		const t = target.trim();
+		if (!domain.trim() || !t || t.startsWith('/') || /^[a-z]:/i.test(t) || t.split(/[\\/]/).includes('..')) {
+			return `Domain destinations: "${domain}" needs a path inside the project, like src/features/${domain.trim() || 'auth'}/ or src/features/auth/api.ts.`;
+		}
+	}
 	return undefined;
 }
 
@@ -153,6 +168,12 @@ export function toConfig(v: FormValues, previous?: SourceConfig): SourceConfig {
 	} else {
 		delete entry.renames;
 	}
+	const domainOutputs = Object.fromEntries((v.domainOutputs ?? []).filter(([a, b]) => a.trim() && b.trim()).map(([a, b]) => [a.trim(), b.trim()]));
+	if (isFolderOutput(entry.output) && Object.keys(domainOutputs).length) {
+		entry.domainOutputs = domainOutputs;
+	} else {
+		delete entry.domainOutputs;
+	}
 	if (v.enabled) {
 		delete entry.enabled;
 	} else {
@@ -165,7 +186,7 @@ export function toConfig(v: FormValues, previous?: SourceConfig): SourceConfig {
  * Secret rows: a typed value replaces the stored one; an empty value keeps it (moved to the new key if the
  * source or header was renamed). Secrets of headers that were removed or are no longer secret are deleted.
  */
-async function saveSecrets(store: vscode.SecretStorage, folder: vscode.WorkspaceFolder, v: FormValues, previous?: SourceConfig) {
+async function saveSecrets(store: vscode.SecretStorage, folder: vscode.Uri, v: FormValues, previous?: SourceConfig) {
 	const name = v.name.trim();
 	const keep = new Set<string>();
 	const kinds: [SecretKind, SecretRow[], Record<string, string> | undefined][] = [
@@ -211,7 +232,7 @@ function fromRows(rows: SecretRow[]): Record<string, string> {
 
 async function testConnection(
 	v: FormValues,
-	folder: vscode.WorkspaceFolder,
+	project: Project,
 	timeoutMs: number,
 	storedSecret: (name: string, kind: SecretKind) => Thenable<string | undefined>,
 ) {
@@ -243,17 +264,22 @@ async function testConnection(
 		return { ok: false, message: (typeof headers === 'string' ? headers : query) as string };
 	}
 	try {
-		const { doc } = await loadSpec(v.url.trim(), { baseDir: folder.uri.fsPath, headers, query, timeoutMs });
+		const { doc } = await loadSpec(v.url.trim(), { baseDir: project.root.fsPath, headers, query, timeoutMs });
 		const title = [doc.info?.title, doc.info?.version].filter(Boolean).join(' ') || 'OpenAPI document';
 		const endpoints = listOperations(doc).length;
 		const note = missing.length ? ` (environment variable ${[...new Set(missing)].join(', ')} not set)` : '';
-		return { ok: true, message: `${title} · OpenAPI ${doc.openapi} · ${endpoints} endpoint${endpoints === 1 ? '' : 's'}${note}` };
+		const renames = Object.fromEntries(v.renames.filter(([a, b]) => a.trim() && b.trim()).map(([a, b]) => [a.trim(), b.trim()]));
+		return {
+			ok: true,
+			message: `${title} · OpenAPI ${doc.openapi} · ${endpoints} endpoint${endpoints === 1 ? '' : 's'}${note}`,
+			domains: listDomains(doc, renames),
+		};
 	} catch (err) {
 		return { ok: false, message: err instanceof Error ? err.message : String(err) };
 	}
 }
 
-function formHtml(webview: vscode.Webview, values: FormValues, isNew: boolean, otherNames: string[], folderName: string): string {
+function formHtml(webview: vscode.Webview, values: FormValues, isNew: boolean, otherNames: string[], projectName: string, where: string): string {
 	const nonce = randomBytes(16).toString('base64');
 	const data = JSON.stringify({ values, isNew, otherNames, split: values.output ? isFolderOutput(values.output) : true })
 		.replace(/</g, '\\u003c');
@@ -301,7 +327,7 @@ function formHtml(webview: vscode.Webview, values: FormValues, isNew: boolean, o
 </head>
 <body>
 <h1>${isNew ? 'Add API source' : 'Edit API source'}</h1>
-<p class="sub">Project: ${escapeHtml(folderName)} · saved in .vscode/settings.json</p>
+<p class="sub">Project: ${escapeHtml(projectName)} · saved in ${escapeHtml(where)}</p>
 
 <label for="name">Name</label>
 <input id="name" type="text" placeholder="files-api">
@@ -352,6 +378,14 @@ function formHtml(webview: vscode.Webview, values: FormValues, isNew: boolean, o
 <div class="pairs" id="renames"></div>
 <button class="link" id="addRename">+ Add rename</button>
 <div class="hint">Rename a generated type, e.g. <code>AuthLogin</code> → <code>Login</code>.</div>
+
+<div id="domainsBox">
+<label>Domain destinations <span class="hint">(optional)</span></label>
+<div class="pairs" id="domainOutputs"></div>
+<button class="link" id="addDomain">+ Add destination</button>
+<datalist id="domainList"></datalist>
+<div class="hint">Send a domain's file somewhere else in the project, e.g. <code>auth</code> → <code>src/features/auth/</code> (a folder: <code>auth.ts</code> goes inside) or <code>src/features/auth/api.ts</code> (that exact file). The rest stays in the output folder and imports keep working. <b>Test connection</b> lists the domains.</div>
+</div>
 
 <div class="toggle"><input type="checkbox" id="enabled"><label for="enabled" style="margin:0">Enabled</label></div>
 
@@ -417,6 +451,18 @@ function formHtml(webview: vscode.Webview, values: FormValues, isNew: boolean, o
     $('basicCancel').onclick();
   };
   init.values.renames.forEach(([a, b]) => pairRow($('renames'), a, b, RENAME_PH, false));
+  const DOMAIN_PH = ['auth', 'src/features/auth/'];
+  function domainRow(a, b) {
+    pairRow($('domainOutputs'), a, b, DOMAIN_PH, false);
+    $('domainOutputs').lastElementChild.querySelector('input').setAttribute('list', 'domainList');
+  }
+  function setDomains(names) {
+    const list = $('domainList');
+    list.replaceChildren(...names.map((n) => { const o = document.createElement('option'); o.value = n; return o; }));
+  }
+  init.values.domainOutputs.forEach(([a, b]) => domainRow(a, b));
+  setDomains(init.values.domainOutputs.map(([a]) => a));
+  $('addDomain').onclick = () => domainRow('', '');
   $('addHeader').onclick = () => pairRow($('headers'), '', '', HEADER_PH, true, true);
   $('addRename').onclick = () => pairRow($('renames'), '', '', RENAME_PH, false);
 
@@ -425,6 +471,7 @@ function formHtml(webview: vscode.Webview, values: FormValues, isNew: boolean, o
   function renderLayout() {
     $('splitOn').classList.toggle('on', split);
     $('splitOff').classList.toggle('on', !split);
+    $('domainsBox').hidden = !split;
     $('output').placeholder = suggested();
     $('outputHint').textContent = split ? 'Folder inside the project (no .ts extension).' : 'A .ts file inside the project.';
     if (!outputTouched) $('output').value = suggested();
@@ -449,7 +496,7 @@ function formHtml(webview: vscode.Webview, values: FormValues, isNew: boolean, o
     });
   }
   function values() {
-    return { name: $('name').value, url: $('url').value, output: $('output').value, headers: pairs('headers'), query: pairs('query'), renames: pairs('renames'), enabled: $('enabled').checked };
+    return { name: $('name').value, url: $('url').value, output: $('output').value, headers: pairs('headers'), query: pairs('query'), renames: pairs('renames'), domainOutputs: split ? pairs('domainOutputs') : [], enabled: $('enabled').checked };
   }
   function show(id, ok, text) { const el = $(id); el.className = 'msg ' + (ok ? 'ok' : 'err'); el.textContent = text; }
 
@@ -472,6 +519,7 @@ function formHtml(webview: vscode.Webview, values: FormValues, isNew: boolean, o
     if (m.type === 'testResult') {
       $('test').disabled = false; $('test').textContent = 'Test connection';
       show('testMsg', m.ok, (m.ok ? 'Connected: ' : '') + m.message);
+      if (m.domains) setDomains(m.domains);
     } else if (m.type === 'error') {
       show('saveMsg', false, m.message);
     }

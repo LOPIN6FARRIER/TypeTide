@@ -1,5 +1,5 @@
 import openapiTS, { astToString } from 'openapi-typescript';
-import { layoutSingle, layoutSplit, type OutputFile } from './layout';
+import { domainFileNames, layoutSingle, layoutSplit, type OutputFile } from './layout';
 import { buildReadable } from './readable';
 import type { OpenApiDoc } from './spec';
 
@@ -13,6 +13,11 @@ export interface GenerateOptions {
 	/** Rename generated names: `{ "AuthLogin": "Login" }`. */
 	renames?: Record<string, string>;
 	importExtension: string;
+	/** Split only: domain → path relative to the output folder (see LayoutOptions.placement). */
+	placement?: Record<string, string>;
+	/** Output folder relative to the project, needed when a domain file is placed outside it. */
+	outputDir?: string;
+	warn?: (message: string) => void;
 }
 
 /**
@@ -33,8 +38,13 @@ export async function generateTypes(doc: OpenApiDoc, opts: GenerateOptions): Pro
 		' */',
 	].join('\n');
 
-	const layout = { header, raw, importExtension: opts.importExtension };
+	const layout = { header, raw, importExtension: opts.importExtension, placement: opts.placement, outputDir: opts.outputDir, warn: opts.warn };
 	return opts.split ? layoutSplit(parts, layout) : [{ path: '', content: layoutSingle(parts, layout) }];
+}
+
+/** The domains of a document as their file names (`folders`, `api-keys`), for picking a destination. */
+export function listDomains(doc: OpenApiDoc, renames?: Record<string, string>): string[] {
+	return [...domainFileNames(buildReadable(doc, { renames }).groups.map((g) => g.group)).values()];
 }
 
 async function rawTypes(doc: OpenApiDoc): Promise<string> {
