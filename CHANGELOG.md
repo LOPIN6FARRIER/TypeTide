@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- Fix: the extension failed to activate in 1.1.0 (`Cannot find module './impl/format'`), so no command worked (`command 'typetide.addSource' not found`). The bundle now uses the ESM build of `jsonc-parser`.
+
 ## 1.1.0
 
 - Several projects in one window: a folder below the opened one (`front/`, `backend/`) can hold its own `.vscode/settings.json` with sources. **Add API source** asks which project gets it (or browse to any folder inside the workspace); paths, secrets and `includePaths` / `importExtension` are per project. Discovery only goes down from the opened folders.

@@ -34,6 +34,8 @@ async function main() {
 		sourcemap: !production,
 		sourcesContent: false,
 		platform: 'node',
+		// Prefer ESM builds: UMD builds (jsonc-parser) call require() at runtime with paths esbuild cannot bundle.
+		mainFields: ['module', 'main'],
 		outfile: 'dist/extension.js',
 		external: ['vscode'],
 		logLevel: 'silent',
